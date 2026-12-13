@@ -1319,8 +1319,11 @@ def wants_directed(nodes) -> bool:
     An undirected graph keeps one edge for a pair of nodes, so of two functions that call each
     other (A -> B and B -> A) only one direction stays, and the other function looks uncalled
     (docs/a3/graph-bugs.md, item 1).
+
+    The functions of decompiled code (``decomp_function``, graphify/extractors/decomp.py) need
+    a directed graph for the same reason, and for the read / write edges of the field offsets.
     """
-    return any(n.get("kind") == "sqf_function" for n in nodes)
+    return any(n.get("kind") in ("sqf_function", "decomp_function") for n in nodes)
 
 
 _CALLER_RELATIONS = frozenset({"calls", "references", "indirect_call"})

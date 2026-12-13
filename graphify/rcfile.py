@@ -14,6 +14,14 @@ One ``key=value`` per line, ``#`` comments, blank lines ignored. Keys:
     report counts the smaller ones in one line. ``graphify update``, ``watch``
     and ``cluster-only`` read it; ``--min-community-size=N`` overrides it.
 
+``decomp_nodes=<fields,strings,globals | all | none>``, ``decomp_min_offset=<int>`` and ``decomp_ids=<name | file>``
+    Options of the extractor for Ghidra pseudo-C (decompiled code), see
+    :mod:`graphify.extractors.decomp`. ``decomp_nodes`` adds the data nodes
+    (struct field offsets, string literals, global data), default none.
+    ``decomp_min_offset`` is the smallest field offset with a node (decimal or
+    ``0x`` hex, default ``0x100``). ``decomp_ids=file`` puts the file prefix in
+    the function ids (default: the bare function name).
+
 ``language.<ext>=<language | .ext>``
     Treat files with extension ``<ext>`` as the named language for
     classification, extractor dispatch and cross-file resolution (#2961).
@@ -192,6 +200,37 @@ def load_graphifyrc(root: Path) -> dict:
                     f"Invalid {key} in {rc_path} at line {line_num}: {val!r}. "
                     f"Must be {requirement}."
                 ) from exc
+        elif key == "decomp_nodes":
+            kinds = [k.strip().lower() for k in val.split(",") if k.strip()]
+            if kinds == ["none"]:
+                kinds = []
+            elif kinds == ["all"]:
+                kinds = ["fields", "strings", "globals"]
+            bad = [k for k in kinds if k not in ("fields", "strings", "globals")]
+            if bad:
+                raise ValueError(
+                    f"Invalid decomp_nodes in {rc_path} at line {line_num}: {val!r}. "
+                    f"Use a list of fields, strings, globals, or all, or none."
+                )
+            cfg["decomp_nodes"] = kinds
+        elif key == "decomp_min_offset":
+            try:
+                parsed_val = int(val, 0)
+                if parsed_val < 0:
+                    raise ValueError("must not be negative")
+                cfg["decomp_min_offset"] = parsed_val
+            except ValueError as exc:
+                raise ValueError(
+                    f"Invalid decomp_min_offset in {rc_path} at line {line_num}: {val!r}. "
+                    f"Use a number, 0 or more (for example 0x100)."
+                ) from exc
+        elif key == "decomp_ids":
+            if val.lower() not in ("name", "file"):
+                raise ValueError(
+                    f"Invalid decomp_ids in {rc_path} at line {line_num}: {val!r}. "
+                    f"Use name or file."
+                )
+            cfg["decomp_ids"] = val.lower()
         elif key.startswith("language."):
             ext_part = key[len("language."):].strip()
             if not ext_part or any(ch.isspace() for ch in ext_part):

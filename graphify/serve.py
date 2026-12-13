@@ -1475,6 +1475,8 @@ def _subgraph_to_text(G: nx.Graph, nodes: set[str], edges: list[tuple], token_bu
             f"[src={sanitize_label(str(d.get('source_file', '')))} "
             f"loc={sanitize_label(str(d.get('source_location', '')))} "
             f"community={sanitize_label(str(d.get('community_name') or d.get('community', '')))}"
+            # Decompiled code (graphify/extractors/decomp.py): the RVA of a function or a global.
+            f"{(' rva=' + sanitize_label(str(d['rva']))) if d.get('rva') else ''}"
             f"{learning_suffix}"
             f"{attrs_suffix}]"
         )
@@ -2091,6 +2093,12 @@ def _find_node_tiers(
     # punctuation too and are compared raw against the tokenized `term` (#2467).
     norm_query = _strip_diacritics(str(label)).lower().strip()
 
+    # Decompiled code: `0x271120`, `rva 0x271120` or `0x140271120` finds the node with that
+    # rva or address attribute (graphify/extractors/decomp.py). Nothing found falls through.
+    rva_hits = _find_by_rva(G, norm_query)
+    if rva_hits:
+        return [], rva_hits, [], []
+
     # `path::Symbol` restricts the label match to nodes defined in that
     # file (#3485) -- checked before the ordinary tiers below so a
     # deliberately path-scoped query never falls back to guessing among
@@ -2203,6 +2211,18 @@ def _find_node_tiers(
             source_exact = preferred + [nid for nid in source_exact if nid != preferred[0]]
 
     return source_exact, exact, prefix, substring
+
+
+_RVA_QUERY = re.compile(r"^(?:rva[\s:=]*)?(0x[0-9a-f]+)$")
+
+
+def _find_by_rva(G: nx.Graph, norm_query: str) -> list[str]:
+    """The nodes whose ``rva`` or ``address`` attribute is the hex number of the query."""
+    m = _RVA_QUERY.match(norm_query)
+    if not m:
+        return []
+    want = f"0x{int(m.group(1), 16):x}"
+    return [nid for nid, d in G.nodes(data=True) if d.get("rva") == want or d.get("address") == want]
 
 
 def _find_node(G: nx.Graph, label: str) -> list[str]:

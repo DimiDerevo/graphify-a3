@@ -45,3 +45,6 @@ paper/
 # .csproj files on open
 tests/fixtures/**/obj/
 tests/fixtures/**/bin/
+
+# Local agent rules of other tools
+.agents/

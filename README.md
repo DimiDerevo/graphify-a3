@@ -414,6 +414,7 @@ More for Arma 3:
 - **Global writes.** In an Intercept plugin, `x = ...`, `x++`, `x[i] = ...` and `x.push_back(...)` on a namespace-level variable give a `writes` edge (INFERRED) to a `cpp_global` node. A local variable, a parameter or a class field with the same name hides the global.
 - **Call trees.** `graphify callers "X"` and `graphify callees "X"` print the tree with the file and the line of each call: `--depth N` (0: no limit), `--kind K` (for example `--kind sqf_engine --kind cpp_global`).
 - **Report.** The `plugin_command`, `handler` and `cfgfunctions` edges are not "surprising connections". `min_community_size=10` in `.graphifyrc` hides the small communities in the report.
+- **Decompiled code.** A Ghidra pseudo-C export (`// ######## FUN_140f29740 rva 0xf29740` before each function) gets its own extractor: function nodes with `rva` and `address`, `calls` between files. With `decomp_nodes=all` in `.graphifyrc`, also struct field offsets (`offset:0x35c` with `reads_field` / `writes_field`), strings (`str:<text>`), and global data (`DAT_...`). `graphify explain 0x271120` finds a function by its RVA. See [docs/a3/decompiled-code.md](docs/a3/decompiled-code.md).
 
 ---
 

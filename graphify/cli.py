@@ -2863,6 +2863,9 @@ def dispatch_command(cmd: str) -> None:
             f"  Source:    {d.get('source_file', '')} {d.get('source_location', '')}".rstrip()
         )
         print(f"  Type:      {d.get('file_type', '')}")
+        # Decompiled code (graphify/extractors/decomp.py): the RVA and the address.
+        if d.get("rva") or d.get("address"):
+            print(f"  RVA:       {d.get('rva', '')}  address {d.get('address', '')}".rstrip())
         print(f"  Community: {d.get('community_name') or d.get('community', '')}")
         # Work-memory overlay: a derived experiential hint from `graphify reflect`,
         # merged in display-only from the .graphify_learning.json sidecar next to

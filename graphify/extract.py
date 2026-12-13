@@ -90,6 +90,7 @@ from graphify.extractors.robot import extract_robot  # noqa: F401
 from graphify.extractors.rust import extract_rust  # noqa: F401
 from graphify.extractors.sln import extract_sln  # noqa: F401
 from graphify.extractors.sqf import engine_call_pass, extract_sqf, global_write_pass, sqf_project_pass  # noqa: F401
+from graphify.extractors.decomp import decomp_project_pass, extract_decomp, is_ghidra_c  # noqa: F401
 from graphify.extractors.solidity import (  # noqa: F401
     extract_solidity,
     resolve_solidity_inherited_calls,
@@ -3508,7 +3509,13 @@ def extract_groovy(path: Path) -> dict:
 
 
 def extract_c(path: Path) -> dict:
-    """Extract functions and includes from a .c/.h file."""
+    """Extract functions and includes from a .c/.h file.
+
+    A Ghidra pseudo-C export (the ``// ######## <name> rva 0x...`` markers) goes to
+    graphify/extractors/decomp.py instead.
+    """
+    if path.suffix.lower() == ".c" and is_ghidra_c(_sniff_head(path)[:4096]):
+        return extract_decomp(path)
     return _extract_generic(path, _C_CONFIG)
 
 
@@ -14078,6 +14085,15 @@ def extract(
         except Exception as exc:
             import logging
             logging.getLogger(__name__).warning("C++ global write pass failed, skipping: %s", exc)
+
+    # Ghidra pseudo-C: the .graphifyrc options (decomp_nodes, decomp_ids) apply to the
+    # cached per-file results here. See graphify/extractors/decomp.py.
+    if any(n.get("kind") == "decomp_function" for n in all_nodes):
+        try:
+            decomp_project_pass(root, all_nodes, all_edges)
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).warning("Decompiled code pass failed, skipping: %s", exc)
 
     _stamp_cpp_condition_provenance(all_nodes, all_edges)
 
