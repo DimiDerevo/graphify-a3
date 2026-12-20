@@ -17,6 +17,9 @@ Full release notes with details on each version: [GitHub Releases](https://githu
 - Feat: **cli** `graphify explain` prints the `RVA:` line, the `NODE` lines of `query` have `rva=`, and a query that is a hex number (`0x271120`, `rva 0x271120`) finds the node with that `rva` or `address`.
 - Fix: **sqf** a graph with SQF functions is directed (`update`, `extract`, DD_graph). An undirected graph kept one edge for two functions that call each other, so one of them looked uncalled (docs/a3/graph-bugs.md, item 1).
 - Fix: **sqf** a header comment in the ` * text` style (ACE, CBA) gives a clean description.
+- Fix: **sqf** `PREP(name)` also finds `functions/fn_<name>.sqf`. A mod whose own `FUNC`, `EFUNC`, `GVAR` or `EGVAR` macro uses `TAG` gets the names with `TAG`, not with `PREFIX`.
+- Fix: **sqf** the function files of CBA and ACRE: `PREP(name)` with the file in the addon folder, `PREP_MODULE(folder,name)` (also in `__PREP__.sqf`), `PREP` in the other `XEH_*` files, `ACEX_PREP(name)` of ACE, and `PATHTO_FNC(name)` in `CfgFunctions`.
+- Fix: **sqf** the variable macros for ACE names expand: `ACEGVAR`, `XGVAR`, `EXGVAR` and their `Q` forms. The CBA events with these names get their edges.
 
 ## 0.9.114 (2026-11-20)
 

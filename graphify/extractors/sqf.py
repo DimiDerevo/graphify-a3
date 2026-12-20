@@ -11,7 +11,9 @@ not through imports. So the extraction has two parts:
     ``.sqf`` file. The parser knows the ``CfgFunctions`` of Arma (tag, category, the ``file``
     attribute, ``#include``) and the CBA macros (``class ADDON``, ``QPATHTOF(...)``,
     ``DOUBLES(...)``). ``addons/<addon>/XEH_PREP.hpp`` gives the CBA / ACE functions:
-    ``PREP(name)`` is ``<PREFIX>_<COMPONENT>_fnc_<name>`` in ``functions/fnc_<name>.sqf``;
+    ``PREP(name)`` is ``<PREFIX>_<COMPONENT>_fnc_<name>`` in ``functions/fnc_<name>.sqf`` or
+    ``functions/fn_<name>.sqf``, or in the addon folder itself (CBA, ACRE). ``PREP_MODULE(folder,name)``
+    (ACRE) is ``<folder>/fnc_<name>.sqf``. A mod whose ``FUNC`` macro uses ``TAG`` has ``<TAG>_<COMPONENT>_fnc_<name>``;
   - ``calls`` edges between the SQF functions. The code outside a function (``XEH_preInit.sqf``
     and other scripts) gives edges from its file node;
   - one node for each function that the project uses but does not have (``CBA_fnc_*``,
@@ -48,16 +50,24 @@ _LOG = logging.getLogger(__name__)
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 FNC_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_]*?_fnc_[A-Za-z0-9_]+$", re.IGNORECASE)
 INCLUDE = re.compile(r'^\s*#include\s+"([^"]+)"', re.M)
-PREP = re.compile(r"^\s*PREP\(\s*(\w+)\s*\)", re.M)
+# PREP(name), and ACEX_PREP(name) of ACE: the same function (it also gets a second name, acex_<COMPONENT>_fnc_<name>).
+PREP = re.compile(r"^\s*(?:ACEX_)?PREP\(\s*(\w+)\s*\)", re.M)
+# The macro of ACRE for a subfolder of the addon: PREP_MODULE(folder,name).
+PREP_MODULE = re.compile(r"^\s*PREP_MODULE\(\s*([\w\\/]+)\s*,\s*(\w+)\s*\)", re.M)
+# The CfgFunctions macro of CBA: PATHTO_FNC(name) is a class with the file fnc_<name>.sqf of the addon folder.
+PATHTO_FNC = re.compile(r"\bPATHTO_FNC\(\s*(\w+)\s*\)")
 # The CBA / ACE function macros: (Q forms, macro, first argument, second argument).
 MACRO_CALL = re.compile(r"\b(Q{0,2})(D?E?FUNC|LINKFUNC|ACEFUNC|ACELINKFUNC)\(\s*(\w+)\s*(?:,\s*(\w+)\s*)?\)")
 REGISTER = re.compile(
     r'register_sqf_command\(\s*"([^"]+)"\s*,\s*(?:"(?:[^"\\]|\\.)*"\s*)+,\s*([A-Za-z_][A-Za-z0-9_:]*)'
 )
-# The CBA variable macros: GVAR(name), EGVAR(component,name) and their Q forms (strings).
-GVAR_CALL = re.compile(r"\b(Q{0,2})(E?GVAR)\(\s*(\w+)\s*(?:,\s*(\w+)\s*)?\)")
+# The CBA variable macros: GVAR(name), EGVAR(component,name) and their Q forms (strings). Also the ones
+# for ACE names: ACEGVAR(component,name) (ace_), XGVAR(name) and EXGVAR(component,name) (acex_).
+GVAR_CALL = re.compile(r"\b(Q{0,2})(E?X?GVAR|ACEGVAR)\(\s*(\w+)\s*(?:,\s*(\w+)\s*)?\)")
 WRAPPER = re.compile(r'\b(\w+)\s*=\s*compile\s*"\s*(\w+)')
 DEFINE = re.compile(r"#define\s+(\w+)\s+(\S+)")
+# A macro with its parameters and its body: #define FUNC(name) TRIPLES(ADDON_TAG,fnc,name)
+MACRO_DEFINE = re.compile(r"^[ \t]*#define[ \t]+(\w+)(?:\(([^)]*)\))?[ \t]*(.*)$", re.M)
 CFG_TOKEN = re.compile(r'"(?:[^"]|"")*"|[A-Za-z_][\w]*|[{};=:]|[^\s{};=:"]+')
 
 _CPP_SUFFIXES = frozenset({".cpp", ".cc", ".cxx"})
@@ -86,6 +96,7 @@ _TEST_NAMES = frozenset({"test", "tests", "debug", "console"})
 # The config files that change the SQF part of the graph (lower case).
 _SQF_CONFIG_NAMES = frozenset({
     "cfgfunctions.hpp", "xeh_prep.hpp", "config.cpp", "script_component.hpp", "script_mod.hpp",
+    "script_macros.hpp",
 })
 
 
@@ -266,18 +277,20 @@ def header_description(text: str) -> str | None:
     return " ".join(words) or None
 
 
-def expand_macros(text: str, prefix: str | None, component: str | None) -> str:
+def expand_macros(text: str, prefixes: dict[str, str] | None, component: str | None) -> str:
     """FUNC(name), EFUNC(component, name), ACEFUNC(...) and their Q/D/LINK forms as the function names,
-    GVAR(name) and EGVAR(component, name) as the variable names. A Q form gives a string. The lines stay."""
-    if not prefix:
+    GVAR(name), EGVAR(component, name), ACEGVAR(...), XGVAR(...) and EXGVAR(...) as the variable names.
+    A Q form gives a string. The lines stay.
+    prefixes: the first part of the names, for each macro (read_macro_prefixes)."""
+    if not prefixes:
         return text
 
     def put(m: re.Match) -> str:
         quote, macro, a, b = m.group(1), m.group(2), m.group(3), m.group(4)
         if macro in ("FUNC", "DFUNC", "LINKFUNC") and b is None and component:
-            name = f"{prefix}_{component}_fnc_{a}"
+            name = f"{prefixes['FUNC']}_{component}_fnc_{a}"
         elif macro in ("EFUNC", "DEFUNC") and b is not None:
-            name = f"{prefix}_{a}_fnc_{b}"
+            name = f"{prefixes['EFUNC']}_{a}_fnc_{b}"
         elif macro in ("ACEFUNC", "ACELINKFUNC") and b is not None:
             name = f"ace_{a}_fnc_{b}"
         else:
@@ -287,9 +300,15 @@ def expand_macros(text: str, prefix: str | None, component: str | None) -> str:
     def put_var(m: re.Match) -> str:
         quote, macro, a, b = m.group(1), m.group(2), m.group(3), m.group(4)
         if macro == "GVAR" and b is None and component:
-            name = f"{prefix}_{component}_{a}"
+            name = f"{prefixes['GVAR']}_{component}_{a}"
         elif macro == "EGVAR" and b is not None:
-            name = f"{prefix}_{a}_{b}"
+            name = f"{prefixes['EGVAR']}_{a}_{b}"
+        elif macro == "ACEGVAR" and b is not None:
+            name = f"ace_{a}_{b}"
+        elif macro == "XGVAR" and b is None and component:
+            name = f"acex_{component}_{a}"
+        elif macro == "EXGVAR" and b is not None:
+            name = f"acex_{a}_{b}"
         else:
             return m.group(0)
         return f'"{name}"' if quote else name
@@ -307,18 +326,30 @@ def addon_component(addon_dir: Path) -> str | None:
 
 def read_prep(mod_root: Path, prefix: str | None, sqf_lookup: dict[str, Path],
               ) -> tuple[list[Function], list[str]]:
-    """The functions of addons/*/XEH_PREP.hpp: PREP(name) is <PREFIX>_<COMPONENT>_fnc_<name>
-    in functions/fnc_<name>.sqf."""
+    """The functions of the PREP macros, <prefix>_<COMPONENT>_fnc_<name>. prefix: the one of FUNC.
+
+    PREP(name) and ACEX_PREP(name), in addons/*/XEH_*: functions/fnc_<name>.sqf (ACE), functions/fn_<name>.sqf, else the
+    same names in the addon folder (CBA, ACRE). PREP_MODULE(folder,name), in addons/*/XEH_* and
+    the __PREP__.sqf files: <folder>/fnc_<name>.sqf."""
     functions: list[Function] = []
     missing: list[str] = []
     if not prefix:
         return functions, missing
-    for prep in sorted((mod_root / "addons").glob("*/XEH_PREP.hpp")):
-        addon_dir = prep.parent
+    addons = mod_root / "addons"
+    files = [*sorted(addons.glob("*/XEH_PREP.hpp")), *sorted(addons.glob("*/XEH_*.hpp")),
+             *sorted(addons.glob("*/XEH_*.sqf")), *sorted(addons.glob("*/**/__PREP__.sqf"))]
+    for prep in dict.fromkeys(files):
+        addon_dir = addons / prep.relative_to(addons).parts[0]
         component = addon_component(addon_dir) or addon_dir.name
-        for m in PREP.finditer(strip_comments(_read(prep))):
-            name = f"{prefix}_{component}_fnc_{m.group(1)}"
-            rel = sqf_lookup.get(_key(addon_dir / "functions" / f"fnc_{m.group(1)}.sqf"))
+        text = strip_comments(_read(prep))
+        wanted = [(m.group(1), [addon_dir / folder / f"{start}_{m.group(1)}.sqf"
+                                for folder in ("functions", "") for start in ("fnc", "fn")])
+                  for m in PREP.finditer(text)]
+        wanted += [(m.group(2), [addon_dir / m.group(1).replace("\\", "/") / f"fnc_{m.group(2)}.sqf"])
+                   for m in PREP_MODULE.finditer(text)]
+        for short, targets in wanted:
+            name = f"{prefix}_{component}_fnc_{short}"
+            rel = next((sqf_lookup[k] for k in map(_key, targets) if k in sqf_lookup), None)
             if rel is None:
                 missing.append(name)
                 continue
@@ -336,8 +367,9 @@ class CfgClass:
 
 
 def parse_classes(text: str) -> list[CfgClass]:
-    """The class tree of a config text (no #include, the macros stay as words)."""
+    """The class tree of a config text (no #include, the macros stay as words, but PATHTO_FNC is a class)."""
     text = re.sub(r"^\s*#.*$", "", strip_comments(text), flags=re.M)
+    text = PATHTO_FNC.sub(r'class \1 { file = "fnc_\1.sqf"; }', text)
     toks = CFG_TOKEN.findall(text)
     pos = 0
 
@@ -393,6 +425,44 @@ def read_prefix(mod_root: Path) -> str | None:
     return None
 
 
+def read_macro_prefixes(mod_root: Path) -> dict[str, str] | None:
+    """The first part of the names that FUNC, EFUNC, GVAR and EGVAR make: {macro: text}.
+
+    It is PREFIX, as in CBA. It is TAG for a macro that the mod defines itself with TAG and without
+    PREFIX, directly or through other macros (FUNC -> ADDON_TAG -> TAG). addons/main comes first."""
+    prefix = read_prefix(mod_root)
+    if not prefix:
+        return None
+    addons = mod_root / "addons"
+    macros: dict[str, tuple[set[str], str]] = {}  # macro -> (the names in its body, its body)
+    for addon_dir in dict.fromkeys([addons / "main", *sorted(p.parent for p in addons.glob("*/script_*.hpp"))]):
+        for file_name in ("script_component.hpp", "script_mod.hpp", "script_macros.hpp"):
+            path = addon_dir / file_name
+            if not path.is_file():
+                continue
+            text = re.sub(r"\\\r?\n", " ", strip_comments(_read(path)))  # a "\\" at the line end continues it
+            for m in MACRO_DEFINE.finditer(text):
+                body = m.group(3).strip()
+                names = set(IDENT.findall(body)) - set(IDENT.findall(m.group(2) or ""))
+                macros.setdefault(m.group(1), (names, body))
+
+    tag = macros["TAG"][1] if "TAG" in macros else ""
+
+    def uses_tag(macro: str) -> bool:
+        seen, todo = set(), [macro]
+        while todo:
+            name = todo.pop()
+            if name in seen:
+                continue
+            seen.add(name)
+            if name not in ("TAG", "PREFIX") and name in macros:
+                todo.extend(macros[name][0])
+        return "TAG" in seen and "PREFIX" not in seen
+
+    has_tag = re.fullmatch(r"\w+", tag) is not None and tag != "PREFIX"
+    return {macro: tag if has_tag and uses_tag(macro) else prefix for macro in ("FUNC", "EFUNC", "GVAR", "EGVAR")}
+
+
 def read_defines(paths: list[Path]) -> dict[str, str]:
     defines: dict[str, str] = {}
     for path in paths:
@@ -411,7 +481,7 @@ def unquote(value: str) -> str:
 
 def arma_path(value: str, addon_dir: Path, mod_root: Path) -> Path | None:
     """The folder or file on disk for a config path: "\\z\\mod\\addons\\x\\functions" or QPATHTOF(functions)."""
-    value = unquote(value)
+    value = re.sub(r"^QUOTE\((.+)\)$", r"\1", unquote(value))  # QUOTE(PATHTOF(x)) is QPATHTOF(x)
     m = re.fullmatch(r"Q?PATHTO_?F\((.+)\)", value)
     if m:
         return addon_dir / m.group(1).replace("\\", "/")
@@ -676,19 +746,19 @@ def sqf_project_pass(paths: Sequence[Path], root: Path, all_nodes: list[dict], a
     sqf_lookup: dict[str, Path] = {}  # _key(path) -> path relative to the scan root
     texts: dict[Path, str] = {}
     owner: dict[Path, str] = {}  # file -> the node of its code (the function, else the file)
-    prefixes: dict[Path, str | None] = {}
+    prefixes: dict[Path, dict[str, str] | None] = {}
     components: dict[Path, str | None] = {}
     mod_roots: list[Path] = []
     mission_roots: list[Path] = []
     _MISSION_ROOTS.clear()  # description.ext files can come and go between two builds
 
-    def context_of(path: Path) -> tuple[str | None, str | None]:
-        """PREFIX of the mod and COMPONENT of the addon of a file (for the macros)."""
+    def context_of(path: Path) -> tuple[dict[str, str] | None, str | None]:
+        """The macro prefixes of the mod and COMPONENT of the addon of a file (for the macros)."""
         mod = mod_root_of(path)
         if mod is None:
             return None, None
         if mod not in prefixes:
-            prefixes[mod] = read_prefix(mod)
+            prefixes[mod] = read_macro_prefixes(mod)
             mod_roots.append(mod)
         component = None
         in_mod = path.relative_to(mod).parts
@@ -704,13 +774,13 @@ def sqf_project_pass(paths: Sequence[Path], root: Path, all_nodes: list[dict], a
         if rel is None:
             continue
         sqf_lookup[_key(path)] = rel
-        prefix, component = context_of(path)
+        mod_prefixes, component = context_of(path)
         if mod_root_of(path) is None:
             mission = mission_root_of(path)
             if mission is not None and mission not in mission_roots:
                 mission_roots.append(mission)
         try:
-            texts[rel] = expand_macros(_read(path), prefix, component)
+            texts[rel] = expand_macros(_read(path), mod_prefixes, component)
         except OSError:
             continue
         fid = _stem_id(rel)
@@ -725,7 +795,7 @@ def sqf_project_pass(paths: Sequence[Path], root: Path, all_nodes: list[dict], a
         found, missing = read_functions(mod, sqf_lookup)
         functions_list += found
         report.missing_files += missing
-        found, missing = read_prep(mod, prefixes[mod], sqf_lookup)
+        found, missing = read_prep(mod, (prefixes[mod] or {}).get("FUNC"), sqf_lookup)
         functions_list += found
         report.missing_files += missing
     for mission in mission_roots:
