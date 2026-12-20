@@ -409,3 +409,121 @@ def test_no_directed_graph_without_sqf():
     from graphify.extractors.sqf import wants_directed
 
     assert not wants_directed([{"id": "a", "label": "a()"}, {"id": "b", "kind": "sqf_external"}])
+
+
+# ---------------------------------------------------------------- fn_ files and TAG names
+
+def _tag_mod(root: Path, func: str, extra: str = "") -> Path:
+    """A mod with PREFIX, TAG, its own macros and PREP functions in functions/fn_<name>.sqf."""
+    main = root / "addons" / "main"
+    (main / "functions").mkdir(parents=True)
+    (main / "script_mod.hpp").write_text("#define PREFIX Long_Name\n#define TAG LN\n", encoding="utf-8")
+    (main / "script_component.hpp").write_text(
+        '#define COMPONENT main\n#include "script_mod.hpp"\n#include "script_macros.hpp"\n', encoding="utf-8")
+    (main / "script_macros.hpp").write_text(
+        "#define ADDON DOUBLES(PREFIX,COMPONENT)\n#define ADDON_TAG DOUBLES(TAG,COMPONENT)\n"
+        f"{func}\n{extra}\n", encoding="utf-8")
+    (main / "XEH_PREP.hpp").write_text("PREP(first);\nPREP(second);\nPREP(third);\n", encoding="utf-8")
+    (main / "functions" / "fn_first.sqf").write_text(
+        '[] call FUNC(second);\n[] call EFUNC(main,third);\n[QGVAR(done), []] call CBA_fnc_localEvent;\n',
+        encoding="utf-8")
+    (main / "functions" / "fn_second.sqf").write_text("[] call FUNC(third);\n", encoding="utf-8")
+    (main / "functions" / "fn_third.sqf").write_text("true\n", encoding="utf-8")
+    return root.resolve()
+
+
+def test_prep_with_fn_files_and_tag_names(tmp_path, caplog):
+    mod = _tag_mod(tmp_path / "mod", "#define FUNC(var1) TRIPLES(ADDON_TAG,fnc,var1)",
+                   "#define EFUNC(var1,var2) \\\n    TRIPLES(DOUBLES(TAG,var1),fnc,var2)")
+    with caplog.at_level(logging.WARNING, logger="graphify.extractors.sqf"):
+        result = _extract(mod, tmp_path / "cache")
+    assert "function without a file" not in caplog.text
+    nodes, edges = _nodes(result), _edges(result)
+    assert nodes["LN_main_fnc_second"]["source_file"] == "addons/main/functions/fn_second.sqf"
+    # One node has the callers and the callees.
+    assert ("LN_main_fnc_first", "LN_main_fnc_second", "calls", "call") in edges
+    assert ("LN_main_fnc_second", "LN_main_fnc_third", "calls", "call") in edges
+    assert ("LN_main_fnc_first", "LN_main_fnc_third", "calls", "call") in edges
+    assert not [label for label in nodes if label.startswith("Long_Name_main_fnc_")]
+    # The mod does not define GVAR: the macro of CBA uses PREFIX.
+    assert "Long_Name_main_done" in nodes
+
+
+@pytest.mark.parametrize("func", [
+    "#define FUNC(var1) TRIPLES(ADDON,fnc,var1)",
+    "// #define FUNC(var1) TRIPLES(ADDON_TAG,fnc,var1)",  # the FUNC of CBA
+    "#define FUNC(TAG) TRIPLES(ADDON,fnc,TAG)",  # TAG is a parameter
+])
+def test_tag_without_a_func_macro_that_uses_it(tmp_path, func):
+    nodes = _nodes(_extract(_tag_mod(tmp_path / "mod", func), tmp_path / "cache"))
+    assert nodes["Long_Name_main_fnc_second"]["source_file"] == "addons/main/functions/fn_second.sqf"
+    assert not [label for label in nodes if label.startswith("LN_")]
+
+
+def test_prep_takes_the_fnc_file_first(tmp_path):
+    mod = _tag_mod(tmp_path / "mod", "")
+    (mod / "addons" / "main" / "functions" / "fnc_third.sqf").write_text("false\n", encoding="utf-8")
+    nodes = _nodes(_extract(mod, tmp_path / "cache"))
+    assert nodes["Long_Name_main_fnc_third"]["source_file"] == "addons/main/functions/fnc_third.sqf"
+
+
+# ---------------------------------------------------------------- the file layouts of CBA and ACRE
+
+def test_cba_and_acre_function_files(tmp_path, caplog):
+    root = tmp_path / "mod"
+    addon = root / "addons" / "sys"
+    files = {
+        "../main/script_mod.hpp": "#define PREFIX tst\n",
+        "script_component.hpp": "#define COMPONENT sys\n",
+        "XEH_PREP.hpp": "PREP(inRoot);\nACEX_PREP(merged);\nPREP_MODULE(sub\\deep,inModule);\nPREP_FOLDER(radio);\n",
+        "XEH_PREPServer.hpp": "PREP(onServer);\n",
+        "radio/__PREP__.sqf": '#include "..\\script_component.hpp"\nPREP_MODULE(radio,getVolume);\n'
+                              "//PREP_MODULE(radio,notHere);\n",
+        "CfgFunctions.hpp": "class CfgFunctions {\n    class TST {\n        class Api {\n"
+                            "            PATHTO_FNC(isReady);\n            PATHTO_FNC(hasRadio);\n"
+                            "            class plain { file = QUOTE(PATHTOF(fnc_plain.sqf)); };\n        };\n    };\n};\n",
+        "fnc_inRoot.sqf": "[] call FUNC(getVolume);\n[] call TST_fnc_isReady;\n",
+        "fnc_onServer.sqf": "true\n",
+        "functions/fnc_merged.sqf": "true\n",
+        "sub/deep/fnc_inModule.sqf": "true\n",
+        "radio/fnc_getVolume.sqf": "[] call FUNC(inModule);\n",
+        "fnc_isReady.sqf": "[] call TST_fnc_hasRadio;\n",
+        "fnc_hasRadio.sqf": "true\n",
+        "fnc_plain.sqf": "true\n",
+    }
+    for name, text in files.items():
+        path = addon / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    with caplog.at_level(logging.WARNING, logger="graphify.extractors.sqf"):
+        result = _extract(root.resolve(), tmp_path / "cache")
+    assert "function without a file" not in caplog.text
+    nodes, edges = _nodes(result), _edges(result)
+    for name, file in (("tst_sys_fnc_inRoot", "fnc_inRoot.sqf"), ("tst_sys_fnc_onServer", "fnc_onServer.sqf"),
+                       ("tst_sys_fnc_merged", "functions/fnc_merged.sqf"),
+                       ("tst_sys_fnc_inModule", "sub/deep/fnc_inModule.sqf"),
+                       ("tst_sys_fnc_getVolume", "radio/fnc_getVolume.sqf"),
+                       ("TST_fnc_isReady", "fnc_isReady.sqf"), ("TST_fnc_hasRadio", "fnc_hasRadio.sqf"),
+                       ("TST_fnc_plain", "fnc_plain.sqf")):
+        assert nodes[name]["source_file"] == f"addons/sys/{file}", name
+    assert ("tst_sys_fnc_inRoot", "tst_sys_fnc_getVolume", "calls", "call") in edges
+    assert ("tst_sys_fnc_getVolume", "tst_sys_fnc_inModule", "calls", "call") in edges
+    assert ("tst_sys_fnc_inRoot", "TST_fnc_isReady", "calls", "call") in edges
+    assert ("TST_fnc_isReady", "TST_fnc_hasRadio", "calls", "call") in edges
+    assert not [n for n in result["nodes"] if n.get("kind") == "sqf_external"]
+
+
+def test_events_with_the_ace_variable_macros(tmp_path):
+    root = tmp_path / "mod"
+    sys_dir = root / "addons" / "sys"
+    (root / "addons" / "main").mkdir(parents=True)
+    sys_dir.mkdir()
+    (root / "addons" / "main" / "script_mod.hpp").write_text("#define PREFIX tst\n", encoding="utf-8")
+    (sys_dir / "script_component.hpp").write_text("#define COMPONENT sys\n", encoding="utf-8")
+    (sys_dir / "fnc_raise.sqf").write_text(
+        "[QACEGVAR(medical,woundReceived), []] call CBA_fnc_localEvent;\n"
+        "[QXGVAR(drink), []] call CBA_fnc_localEvent;\n"
+        "[QEXGVAR(other,eat), []] call CBA_fnc_localEvent;\n", encoding="utf-8")
+    edges = _edges(_extract(root.resolve(), tmp_path / "cache"))
+    raised = {target for _, target, _, context in edges if context == "event_raise"}
+    assert raised == {"ace_medical_woundReceived", "acex_sys_drink", "acex_other_eat"}
